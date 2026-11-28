@@ -47,6 +47,10 @@ export const BUILTIN_PROFILES: Record<string, ModelProfile> = {
 		description: "High-capacity hybrid profile for complex reasoning and large codebases",
 		recommendedVramGb: 128,
 		roles: {
+			system2: "qwen3.8-flash-next",
+			heavy: "qwen3.8-flash-next",
+			coder: "qwen3.8-27b-splash",
+			system1: "qwen3.8-27b-splash",
 			local: "qwen3.8-27b-splash",
 			remote: "qwen3.8-flash-next",
 			sentinel: "lfm2.5-1.2b-instruct",
@@ -70,6 +74,8 @@ let activeProfileId = "fast-coding";
 export const PROFILE_ALIASES: Record<string, string> = {
 	"coding-swe": "fast-coding",
 	"reasoning-heavy": "big-brain-hybrid",
+	factory: "big-brain-hybrid",
+	"software-factory": "big-brain-hybrid",
 	"sentinel-strict": "fast-coding",
 	"edge-minimal": "lean-battery",
 };

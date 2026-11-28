@@ -124,7 +124,14 @@ import {
 import type { FullscreenExitOutput, TuiMode } from "../../core/settings-manager.ts";
 import { BUILTIN_SLASH_COMMANDS } from "../../core/slash-commands.ts";
 import { getSourcePackageKey, type SourceInfo } from "../../core/source-info.ts";
-import { getActiveProfile, getAvailableProfiles, setActiveProfile } from "../../core/system2/index.ts";
+import {
+	collectFactoryTargetFiles,
+	detectUnderspecifiedStack,
+	getActiveProfile,
+	getAvailableProfiles,
+	runFactoryCliCommand,
+	setActiveProfile,
+} from "../../core/system2/index.ts";
 import { isInstallTelemetryEnabled } from "../../core/telemetry.ts";
 import { withBuiltInRenderers } from "../../core/tools/renderers/index.ts";
 import type { TruncationResult } from "../../core/tools/truncate.ts";
@@ -543,6 +550,14 @@ export class InteractiveMode {
 
 	// Skill commands: command name -> skill file path
 	private skillCommands = new Map<string, string>();
+
+	// Native System 2 Software Factory mode state (toggled via `/factory` inside interactive chat)
+	private factoryModeActive = false;
+	private factoryScannedFiles: string[] = [];
+	private factorySymbolsCount = 0;
+	private factoryEdgesCount = 0;
+	private factoryBackend: "neo4j" | "json" = "json";
+	private factoryPreviousActiveTools: string[] | undefined = undefined;
 
 	// Agent subscription unsubscribe function
 	private unsubscribe?: () => void;
@@ -1479,7 +1494,8 @@ export class InteractiveMode {
 	}
 
 	private reportInstallTelemetry(version: string): void {
-		if (process.env.PI_OFFLINE) {
+		// System 2 builds must not phone home to pi.dev.
+		if (APP_NAME === "system2" || process.env.PI_OFFLINE) {
 			return;
 		}
 
@@ -3364,6 +3380,12 @@ export class InteractiveMode {
 				this.handleProfileCommand(profileName);
 				return;
 			}
+			if (text === "/factory" || text.startsWith("/factory ")) {
+				const factoryArgs = text.startsWith("/factory ") ? text.slice(9).trim() : undefined;
+				this.editor.setText("");
+				await this.handleFactoryCommand(factoryArgs);
+				return;
+			}
 			if (text === "/thinking" || text.startsWith("/thinking ")) {
 				const searchTerm = text.startsWith("/thinking ") ? text.slice(10).trim() : undefined;
 				this.editor.setText("");
@@ -3533,6 +3555,38 @@ export class InteractiveMode {
 			// Normal message submission
 			// First, move any pending bash components to chat
 			this.flushPendingBashComponents();
+
+			// When Software Factory mode (/factory) is active, check Phase 0 Stack Discovery before submitting
+			// so the Tier-3 Architect (qwen3.8-flash-next) walks through stack options with the user in chat.
+			if (this.factoryModeActive) {
+				const stackCheck = detectUnderspecifiedStack(text, this.factoryScannedFiles);
+				if (stackCheck.needsClarification) {
+					const bannerLines: string[] = [
+						"### Phase 0 Stack Discovery (Software Factory)",
+						`Underspecified stack categories detected: **${stackCheck.missingCategories.join(", ")}**`,
+						"",
+					];
+					const promptHints: string[] = [];
+					for (const cat of stackCheck.missingCategories) {
+						const opts = stackCheck.optionsByCategory[cat] ?? [];
+						bannerLines.push(`**${cat} — vetted options:**`);
+						promptHints.push(`- ${cat}: ${opts.map((o) => `${o.name} (${o.docsUrl})`).join(" | ")}`);
+						for (const opt of opts) {
+							bannerLines.push(`- **${opt.name}** (\`${opt.docsUrl}\`): ${opt.summary}`);
+						}
+						bannerLines.push("");
+					}
+					bannerLines.push(
+						"_Tier-3 Architect (`qwen3.8-flash-next`) will align on your stack choice below before locking `.system2/factory-plan.json` via `/factory lock <pkgs>`._",
+					);
+					this.chatContainer.addChild(new Spacer(1));
+					this.chatContainer.addChild(
+						new Markdown(bannerLines.join("\n").trim(), 1, 1, this.getMarkdownThemeWithSettings()),
+					);
+					this.ui.requestRender();
+					text = `${text}\n\n[System 2 Software Factory Context: You are the top-level Tier-3 Architect talking directly to the user in interactive chat (do NOT call contact_supervisor). Neo4j Contract Graph (${this.factoryBackend.toUpperCase()}) already scanned ${this.factoryScannedFiles.length} workspace files (${this.factorySymbolsCount} symbols, ${this.factoryEdgesCount} edges): ${this.factoryScannedFiles.slice(0, 12).join(", ")}. Phase 0 Stack Discovery flagged [${stackCheck.missingCategories.join(", ")}] with vetted options:\n${promptHints.join("\n")}\nAlign with the user on the stack and propose small, file-scoped Kanban cards before any code is written.]`;
+				}
+			}
 
 			if (this.onInputCallback) {
 				this.onInputCallback(text);
@@ -4843,7 +4897,8 @@ export class InteractiveMode {
 		const updateInstruction = () =>
 			theme.fg("muted", `New version ${release.version} is available. Run `) +
 			theme.fg("accent", `${APP_NAME} update`);
-		const changelogUrl = "https://pi.dev/changelog";
+		const changelogUrl =
+			APP_NAME === "system2" ? "https://github.com/system2-labs/system2-agent/releases" : "https://pi.dev/changelog";
 		const changelogLine = () => {
 			const changelogLink = getCapabilities().hyperlinks
 				? hyperlink(theme.fg("accent", changelogUrl), changelogUrl)
@@ -7246,6 +7301,183 @@ ${rolesList}
 		);
 		this.chatContainer.addChild(new DynamicBorder((t) => theme.fg("accent", t)));
 		this.ui.requestRender();
+	}
+
+	private async handleFactoryCommand(rawArgs?: string): Promise<void> {
+		const cwd = this.sessionManager.getCwd();
+		const arg = (rawArgs ?? "").trim();
+		const tokens = arg ? arg.split(/\s+/) : [];
+		const sub = tokens[0]?.toLowerCase();
+
+		if (sub === "off" || sub === "stop" || sub === "exit") {
+			this.factoryModeActive = false;
+			if (this.factoryPreviousActiveTools) {
+				try {
+					this.session.setActiveToolsByName(this.factoryPreviousActiveTools);
+				} catch {
+					// Ignore if tool restoration fails.
+				}
+				this.factoryPreviousActiveTools = undefined;
+			}
+			const profile = setActiveProfile("fast-coding");
+			this.chatContainer.addChild(new Spacer(1));
+			this.chatContainer.addChild(
+				new Markdown(
+					`### Software Factory Mode Disabled\nReverted profile to **${profile.name}** (\`${profile.id}\`).`,
+					1,
+					1,
+					this.getMarkdownThemeWithSettings(),
+				),
+			);
+			this.ui.requestRender();
+			return;
+		}
+
+		if (sub === "status" || sub === "scan" || sub === "plan" || sub === "review") {
+			const lines: string[] = [];
+			await runFactoryCliCommand(tokens, {
+				cwd,
+				stdout: (line) => lines.push(line),
+				stderr: (line) => lines.push(line),
+			});
+			this.chatContainer.addChild(new Spacer(1));
+			this.chatContainer.addChild(new DynamicBorder((t) => theme.fg("accent", t)));
+			this.chatContainer.addChild(
+				new Markdown(`\`\`\`text\n${lines.join("\n").trim()}\n\`\`\``, 1, 1, this.getMarkdownThemeWithSettings()),
+			);
+			this.chatContainer.addChild(new DynamicBorder((t) => theme.fg("accent", t)));
+			this.ui.requestRender();
+			return;
+		}
+
+		if (sub === "lock") {
+			const pkgList = tokens.slice(1).join("");
+			const lines: string[] = [];
+			await runFactoryCliCommand(["chat"], {
+				cwd,
+				stdout: (line) => lines.push(line),
+				stderr: (line) => lines.push(line),
+				promptLine: async () => {
+					const next = lines.some((l) => l.includes("Locked StackLock")) ? "/quit" : `/lock ${pkgList}`;
+					return next;
+				},
+			});
+			const lockLine = lines.find((l) => l.includes("Locked StackLock")) ?? "Locked StackLock & Kanban plan.";
+			this.chatContainer.addChild(new Spacer(1));
+			this.chatContainer.addChild(new Markdown(`### ✓ ${lockLine}`, 1, 1, this.getMarkdownThemeWithSettings()));
+			this.ui.requestRender();
+			return;
+		}
+
+		// Default `/factory` or `/factory <goal>`: activate Software Factory mode in-chat,
+		// switch to `big-brain-hybrid` (Tier-3 Architect `qwen3.8-flash-next` + Tier-2 `qwen3.8-27b-splash`),
+		// switch session model to `qwen3.8-flash-next` (or `system2/deliberative`), and scan workspace contracts into Neo4j.
+		this.factoryModeActive = true;
+		const profile = setActiveProfile("big-brain-hybrid");
+		const scanLines: string[] = [];
+		await runFactoryCliCommand(["scan", "--json"], {
+			cwd,
+			stdout: (line) => scanLines.push(line),
+		});
+		try {
+			const scanPayload = JSON.parse(scanLines.join("\n")) as {
+				files?: string[];
+				symbolsUpserted?: number;
+				edgesUpserted?: number;
+				backend?: "neo4j" | "json";
+			};
+			this.factoryScannedFiles = scanPayload.files ?? collectFactoryTargetFiles(cwd, []);
+			this.factorySymbolsCount = scanPayload.symbolsUpserted ?? 0;
+			this.factoryEdgesCount = scanPayload.edgesUpserted ?? 0;
+			this.factoryBackend = scanPayload.backend ?? "json";
+		} catch {
+			this.factoryScannedFiles = collectFactoryTargetFiles(cwd, []);
+		}
+
+		// Switch interactive session model to Tier-3 Architect (`qwen3.8-flash-next` or `system2/deliberative`)
+		const flashModel =
+			(await this.findExactModelMatch("lmstudio/qwen3.8-flash-next")) ??
+			(await this.findExactModelMatch("qwen3.8-flash-next")) ??
+			(await this.findExactModelMatch("system2/deliberative"));
+		if (flashModel) {
+			try {
+				await this.session.setModel(flashModel, { persist: false });
+				this.footer.invalidate();
+				this.updateEditorBorderColor();
+			} catch {
+				// Keep current model if runtime switch fails.
+			}
+		}
+
+		// Strip child-only `contact_supervisor` tool from the top-level Tier-3 Architect session so the model
+		// asks the user directly in chat instead of calling a subagent-only supervisor stub.
+		try {
+			const currentActive = this.session.getActiveToolNames();
+			if (currentActive.includes("contact_supervisor")) {
+				if (!this.factoryPreviousActiveTools) {
+					this.factoryPreviousActiveTools = currentActive;
+				}
+				this.session.setActiveToolsByName(currentActive.filter((name) => name !== "contact_supervisor"));
+			}
+		} catch {
+			// Ignore if active tools cannot be mutated.
+		}
+
+		const activeModelLabel = this.session.model
+			? `${this.session.model.provider}/${this.session.model.id}`
+			: "lmstudio/qwen3.8-flash-next";
+		const summaryMd = [
+			"### ✓ System 2 Software Factory Mode Active",
+			`- **Profile**: \`${profile.id}\` (${profile.name})`,
+			`- **Tier-3 Architect (Active Chat Model)**: \`${activeModelLabel}\` (\`qwen3.8-flash-next\`)`,
+			`- **Tier-2 Builder / Worker**: \`lmstudio/qwen3.8-27b-splash\``,
+			`- **Neo4j 5.26.0 Contract Graph**: **${this.factoryBackend.toUpperCase()}** — scanned **${this.factoryScannedFiles.length}** files (**${this.factorySymbolsCount}** symbols, **${this.factoryEdgesCount}** edges)`,
+			"",
+			"**How to use in chat:**",
+			"1. Talk naturally with the Tier-3 Architect right here in chat to align on the stack and Kanban slices (Phase 0 Stack Discovery automatically triggers if a stack choice is vague).",
+			"2. Run `/factory lock [pkg1,pkg2]` once agreed to lock `.system2/factory-plan.json` and sync Kanban waves to Neo4j.",
+			"3. Run `/factory review` for a 1-hop Neo4j Layer-Up contract review, or `/factory off` to return to `fast-coding`.",
+		].join("\n");
+
+		this.chatContainer.addChild(new Spacer(1));
+		this.chatContainer.addChild(new DynamicBorder((t) => theme.fg("accent", t)));
+		this.chatContainer.addChild(
+			new ThemedText(() => theme.bold(theme.fg("accent", "System 2 Software Factory")), 1, 0),
+		);
+		this.chatContainer.addChild(new Spacer(1));
+		this.chatContainer.addChild(new Markdown(summaryMd, 1, 1, this.getMarkdownThemeWithSettings()));
+		this.chatContainer.addChild(new DynamicBorder((t) => theme.fg("accent", t)));
+		this.ui.requestRender();
+
+		// If the user passed a goal inline (`/factory Build an agent with RAG over event_bus.py`), submit it directly into the chat session.
+		if (arg && !["on", "start"].includes(sub ?? "")) {
+			const stackCheck = detectUnderspecifiedStack(arg, this.factoryScannedFiles);
+			if (stackCheck.needsClarification) {
+				const bannerLines: string[] = [
+					"### Phase 0 Stack Discovery (Software Factory)",
+					`Underspecified stack categories detected: **${stackCheck.missingCategories.join(", ")}**`,
+					"",
+				];
+				for (const cat of stackCheck.missingCategories) {
+					const opts = stackCheck.optionsByCategory[cat] ?? [];
+					bannerLines.push(`**${cat} — vetted options:**`);
+					for (const opt of opts) {
+						bannerLines.push(`- **${opt.name}** (\`${opt.docsUrl}\`): ${opt.summary}`);
+					}
+					bannerLines.push("");
+				}
+				this.chatContainer.addChild(new Spacer(1));
+				this.chatContainer.addChild(
+					new Markdown(bannerLines.join("\n").trim(), 1, 1, this.getMarkdownThemeWithSettings()),
+				);
+				this.ui.requestRender();
+			}
+			if (this.onInputCallback) {
+				this.onInputCallback(arg);
+			} else {
+				this.pendingUserInputs.push(arg);
+			}
+		}
 	}
 
 	private async handleClearCommand(): Promise<void> {

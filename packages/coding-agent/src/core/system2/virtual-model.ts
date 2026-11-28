@@ -80,15 +80,17 @@ function pickTargetPhysicalModel(
 	// 2. Heavy reasoning / symbolic tracks
 	if (["math", "logic", "physics"].includes(track)) {
 		if (lmStudioModels.length > 0) {
-			const localReasoning = lmStudioModels.find(
-				(m) =>
-					m.id.includes("splash") ||
-					m.id.includes("iq3_xxs") ||
-					m.id.includes("smoll") ||
-					m.id.includes("heretic") ||
-					m.id.includes("qwen3.5-9b") ||
-					m.id.includes("qwen"),
-			);
+			const localReasoning =
+				lmStudioModels.find((m) => m.id.includes("flash-next")) ??
+				lmStudioModels.find(
+					(m) =>
+						m.id.includes("splash") ||
+						m.id.includes("iq3_xxs") ||
+						m.id.includes("smoll") ||
+						m.id.includes("heretic") ||
+						m.id.includes("qwen3.5-9b") ||
+						m.id.includes("qwen"),
+				);
 			if (localReasoning) return localReasoning;
 		}
 

@@ -86,11 +86,19 @@ describe("stack lock gates", () => {
 });
 
 describe("hardware probe and lean worker CLI", () => {
-	it("selects co-resident on 128GB and the agy architect when available", () => {
+	it("selects co-resident on 128GB and prefers qwen3.8-flash-next or agy/gemini-3.8-flash-high for Tier-3", () => {
 		const rec = probeFactoryHardwareAndModels({ totalMemoryGb: 128, availableLocalModels: [], hasAgyCli: true });
 		expect(rec.memoryStrategy).toBe("co-resident");
-		expect(rec.tier3ArchitectModel).toBe("agy/gemini-3.1-pro");
+		expect(rec.tier3ArchitectModel).toBe("agy/gemini-3.8-flash-high");
 		expect(rec.hfRecommendations.some((r) => r.modelId === "incoai/Qwen3.8-27B-Splash")).toBe(true);
+
+		const recQwenFlash = probeFactoryHardwareAndModels({
+			totalMemoryGb: 128,
+			availableLocalModels: ["lmstudio/qwen3.8-flash-next", "lmstudio/qwen3.8-27b-splash"],
+			hasAgyCli: true,
+		});
+		expect(recQwenFlash.tier3ArchitectModel).toBe("lmstudio/qwen3.8-flash-next");
+		expect(recQwenFlash.tier2WorkerModel).toBe("lmstudio/qwen3.8-27b-splash");
 	});
 
 	it("prefers the local 27B splash model for both tiers", () => {

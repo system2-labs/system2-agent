@@ -22,7 +22,7 @@ import {
 import { homedir, platform, tmpdir } from "node:os";
 import { join } from "node:path";
 
-export type AgyEffort = "low" | "medium" | "high";
+export type AgyEffort = "low" | "medium" | "high" | "xhigh";
 
 export type AgyCatalog = Record<string, readonly AgyEffort[]>;
 
@@ -31,8 +31,15 @@ export const KNOWN_AGY_EFFORTS: AgyCatalog = {
 	"gemini-3.8-flash": ["low", "medium", "high"],
 	"gemini-3.7-flash": ["low", "medium", "high"],
 	"gemini-3.1-pro": ["low", "high"],
+	"gemini-4-neon": ["low", "medium", "high", "xhigh"],
+	"gemini-4-argon": ["low", "medium", "high"],
+	"gemini-4-hydrogen": ["low", "medium", "high", "xhigh"],
+	"gemini-pro-orchestrator-neon": [],
+	"gemini-pro-orchestrator-g1-pro": [],
 	"claude-sonnet-4-6": [],
 	"claude-opus-4-6-thinking": [],
+	"claude-sonnet-5-5": ["low", "medium", "high"],
+	"claude-opus-5-5": ["low", "medium", "high"],
 	"gpt-oss-120b": ["medium"],
 };
 
@@ -40,6 +47,9 @@ export const KNOWN_AGY_EFFORTS: AgyCatalog = {
 export const AGY_MODEL_ALIASES: Record<string, string> = {
 	default: "gemini-3.8-flash",
 	flash: "gemini-3.8-flash",
+	neon: "gemini-4-neon",
+	argon: "gemini-4-argon",
+	hydrogen: "gemini-4-hydrogen",
 	pro: "gemini-3.1-pro",
 	sonnet: "claude-sonnet-4-6",
 	opus: "claude-opus-4-6-thinking",
@@ -109,10 +119,10 @@ export function normalizeAgyEffort(effort?: string): AgyEffort | undefined {
 	return "medium";
 }
 
-/** Strip an `agy/` or `antigravity/` prefix and a trailing `-low|-medium|-high` effort suffix. */
+/** Strip an `agy/` or `antigravity/` prefix and a trailing `-low|-medium|-high|-xhigh` effort suffix. */
 export function splitAgyEffortSuffix(modelId: string): { base: string; effort?: AgyEffort } {
 	const stripped = modelId.replace(/^(agy|antigravity)\//, "");
-	for (const effort of ["high", "medium", "low"] as const) {
+	for (const effort of ["xhigh", "high", "medium", "low"] as const) {
 		const suffix = `-${effort}`;
 		if (stripped.endsWith(suffix)) return { base: stripped.slice(0, -suffix.length), effort };
 	}
@@ -133,7 +143,7 @@ export function parseAgyModelCatalog(stdout: string): AgyCatalog {
 		if (!grouped[base]) grouped[base] = new Set();
 		if (effort) grouped[base].add(effort);
 	}
-	const order = ["low", "medium", "high"] as const;
+	const order = ["low", "medium", "high", "xhigh"] as const;
 	const catalog: AgyCatalog = {};
 	for (const [base, efforts] of Object.entries(grouped)) catalog[base] = order.filter((e) => efforts.has(e));
 	return catalog;
@@ -154,6 +164,9 @@ export function resolveAgyModelAndEffort(
 	const base = AGY_MODEL_ALIASES[baseOnce] ?? baseOnce;
 	const supported = catalog[base] ?? KNOWN_AGY_EFFORTS[base];
 	if (supported && supported.length === 0) return { model: base };
+	if (requestedEffort && requestedEffort.trim().toLowerCase() === "xhigh" && supported?.includes("xhigh")) {
+		return { model: base, effort: "xhigh" };
+	}
 	const desired = normalizeAgyEffort(requestedEffort) ?? suffixEffort ?? "medium";
 	if (supported?.includes(desired)) return { model: base, effort: desired };
 	return { model: base, effort: supported && supported.length > 0 ? supported[supported.length - 1] : "medium" };

@@ -231,8 +231,11 @@ export function probeFactoryHardwareAndModels(params: {
 		totalMemoryGb >= 64 ? "co-resident" : "wave-swap";
 
 	let tier3ArchitectModel: string;
-	if (params.hasAgyCli && !params.preferLocalTier3) {
-		tier3ArchitectModel = "agy/gemini-3.1-pro";
+	const qwenFlashMatch = availableLocalModels.find((m) => /qwen3\.8-flash-next/i.test(m));
+	if (qwenFlashMatch && (params.preferLocalTier3 || !params.hasAgyCli || totalMemoryGb >= 64)) {
+		tier3ArchitectModel = qwenFlashMatch;
+	} else if (params.hasAgyCli && !params.preferLocalTier3) {
+		tier3ArchitectModel = "agy/gemini-3.8-flash-high";
 	} else if (availableLocalModels.includes("lmstudio/qwen3.8-27b-splash")) {
 		tier3ArchitectModel = "lmstudio/qwen3.8-27b-splash";
 	} else {
