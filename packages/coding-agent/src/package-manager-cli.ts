@@ -1159,7 +1159,22 @@ export async function handlePackageCommand(
 						process.exitCode = 1;
 						return true;
 					}
-					const selfUpdatePlan = await getSelfUpdatePlan(options.force);
+					let selfUpdatePlan: SelfUpdatePlan;
+					try {
+						selfUpdatePlan = await getSelfUpdatePlan(options.force);
+					} catch (error: unknown) {
+						// In a configured source-checkout update (e.g. system2-update.sh), allow updating
+						// via git even before a GitHub release is published on system2-labs/system2-agent.
+						if (!configuredSelfUpdateArgv) {
+							throw error;
+						}
+						selfUpdatePlan = {
+							packageName: PACKAGE_NAME,
+							installSpec: `${PACKAGE_NAME}@${VERSION}`,
+							version: VERSION,
+							shouldRun: true,
+						};
+					}
 					if (!selfUpdatePlan.shouldRun) {
 						return true;
 					}
@@ -1224,7 +1239,7 @@ export async function handlePackageCommand(
 					console.log(chalk.green(`Updated ${APP_NAME} from ${VERSION} to ${selfUpdatePlan.version}`));
 					// The pi.dev installer migrates global npm installs to a managed install
 					// that pins all dependencies. It does not migrate pnpm, yarn, or bun installs.
-					if (installMethod === "npm") {
+					if (APP_NAME !== "system2" && installMethod === "npm") {
 						const installerCommand =
 							process.platform === "win32"
 								? 'powershell -c "irm https://pi.dev/install.ps1 | iex"'

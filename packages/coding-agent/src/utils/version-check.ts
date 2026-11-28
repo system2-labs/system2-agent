@@ -2,7 +2,7 @@ import { compare, valid } from "semver";
 import { fetchWithRetry } from "./management-http.ts";
 import { getPiUserAgent } from "./pi-user-agent.ts";
 
-const LATEST_VERSION_URL = "https://pi.dev/api/latest-version";
+const LATEST_VERSION_URL = "https://api.github.com/repos/system2-labs/system2-agent/releases/latest";
 const DEFAULT_VERSION_CHECK_TIMEOUT_MS = 10000;
 
 export interface LatestPiRelease {
@@ -73,17 +73,30 @@ export async function getLatestPiRelease(
 		packageName?: unknown;
 		version?: unknown;
 		note?: unknown;
+		tag_name?: unknown;
+		body?: unknown;
 	};
-	if (typeof data.version !== "string" || !data.version.trim()) {
+	const rawVersion =
+		typeof data.version === "string" && data.version.trim()
+			? data.version.trim()
+			: typeof data.tag_name === "string" && data.tag_name.trim()
+				? data.tag_name.trim().replace(/^v/i, "")
+				: undefined;
+	if (!rawVersion) {
 		return undefined;
 	}
 	const packageName =
 		typeof data.packageName === "string" && data.packageName.trim() ? data.packageName.trim() : undefined;
-	const note = typeof data.note === "string" && data.note.trim() ? data.note.trim() : undefined;
+	const rawNote =
+		typeof data.note === "string" && data.note.trim()
+			? data.note.trim()
+			: typeof data.body === "string" && data.body.trim()
+				? data.body.trim()
+				: undefined;
 	return {
-		version: data.version.trim(),
+		version: rawVersion,
 		packageName,
-		...(note ? { note } : {}),
+		...(rawNote ? { note: rawNote } : {}),
 	};
 }
 

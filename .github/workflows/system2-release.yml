@@ -1,0 +1,50 @@
+name: System 2 Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (e.g. v1.5.4)"
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    if: github.repository == 'system2-labs/system2-agent'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+
+      - name: Install dependencies
+        run: npm ci --ignore-scripts
+
+      - name: Build packages
+        run: npm run build
+
+      - name: Package bundle
+        run: |
+          mkdir -p dist-release
+          cp packages/coding-agent/dist/bundle/cli.js dist-release/system2-cli.js
+          cp packages/coding-agent/package.json dist-release/package.json
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="${{ github.event.inputs.tag || github.ref_name }}"
+          gh release create "$TAG" dist-release/system2-cli.js dist-release/package.json \
+            --repo "${{ github.repository }}" \
+            --title "System 2 Agent $TAG" \
+            --generate-notes
